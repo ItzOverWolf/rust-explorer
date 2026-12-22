@@ -1,0 +1,61 @@
+# Publishes an installer whenever a push to main has a version that wasn't released yet.
+name: Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency: release
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.look.outputs.version }}
+      new: ${{ steps.look.outputs.new }}
+    steps:
+      - uses: actions/checkout@v5
+      - id: look
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if gh release view "v$version" > /dev/null 2>&1; then
+            echo "Version $version is already released."
+            echo "new=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "new=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  build:
+    needs: check
+    if: needs.check.outputs.new == 'true'
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Update Rust
+        run: rustup update stable --no-self-update; rustup default stable
+      - name: Get Inno Setup
+        run: if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup *\ISCC.exe")) { choco install innosetup --yes --no-progress }
+      - name: Test
+        run: cargo test --locked --lib
+      - name: Build the installer
+        run: ./installer/build.ps1
+      - name: Publish
+        run: |
+          $notes = @"
+          Download **RustExplorerSetup-$env:VERSION.exe** below and run it. You need Windows 11 (64-bit Intel or AMD).
+
+          Unofficial personal project, not connected to Microsoft. It may have bugs and comes with no guarantee. See the [README](https://github.com/$env:GITHUB_REPOSITORY#install) for help with installing.
+          "@
+          gh release create "v$env:VERSION" "dist/RustExplorerSetup-$env:VERSION.exe" --title "Rust Explorer $env:VERSION" --notes $notes --target $env:GITHUB_SHA

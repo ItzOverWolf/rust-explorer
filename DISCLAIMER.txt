@@ -1,0 +1,8 @@
+Rust Explorer is an unofficial personal project.
+
+- It is not made, approved or supported by Microsoft, and has no connection to Microsoft. Windows and File Explorer are trademarks of Microsoft.
+- It was made to test Claude Opus 5.6 and for personal use.
+- It may have bugs. It comes as it is, with no guarantee of any kind, and you use it at your own risk. Keep backups of files that matter to you.
+- Don't expect regular updates, fixes or support.
+
+It does not replace or change File Explorer. You can keep using both, and remove Rust Explorer at any time from Settings > Apps.
