@@ -13,7 +13,7 @@ popups = lambda: [x for x in windows(p.pid) if x[2] == '#32768']
 properties = lambda: [x for x in windows(p.pid) if 'Properties' in x[1]]
 KEYDOWN, ESC, CLOSE = 0x100, 0x1B, 0x10
 
-p = start([W], settings={"view": "Details", "window": [1100, 700]})
+p = start([W], settings={"view": "Details", "window": [1100, 700], "keep_tabs": True})
 do('wait 700', 'type notes')
 do('act windows'); m = until(popups); check('Windows right-click menu opens', m, windows(p.pid))
 if m:
@@ -35,7 +35,7 @@ q = subprocess.run([EXE, W + '\\box'], env=dict(os.environ, RUST_EXPLORER_DATA=D
 r = do('wait 300'); check('a second start reuses the open window', q.returncode == 0 and r['place'].endswith('box') and len(r['tabs']) == 3, r['tabs'])
 code = stop(); check('closes cleanly', code == 0, code)
 a = saved(); check('remembers tabs', len(a['tabs']) == 3 and a['tabs'][-1] != '', a['tabs'])
-p = start(); r = do('wait 600'); check('opens the same tabs again', len(r['tabs']) == 3, r['tabs'])
+p = start(); r = do('wait 600'); check('opens the same tabs again, behind Home', r['tabs'] == ['::home', *a['tabs']] and r['tab'] == 0, r['tabs'])
 check('search is ready at once from the saved copy', r['index'] > 1000, r['index'])
 stop(); check('window size stays the same between runs', a['window'] == saved()['window'], (a['window'], saved()['window']))
 check('no crash log', not os.path.exists(DATA + '/crash.txt'))

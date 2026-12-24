@@ -30,6 +30,8 @@ The app tests need Python. They play clicks and keys inside the real window and 
 cargo build --features drive
 python tests\app\ui_test.py
 python tests\app\shell_test.py
+python tests\app\open_test.py
+python tests\app\view_test.py
 ```
 
 Useful extras:
@@ -46,6 +48,7 @@ Useful extras:
 | `src/shell/` | Windows itself: copy, move, delete, clipboard, right-click menu, thumbnails, sharing |
 | `src/icons.rs`, `src/theme.rs` | icons, drawn as SVG, and colors |
 | `src/settings.rs` | what is saved between runs |
+| `src/takeover.rs` | the switch that makes Windows open folders here |
 | `src/window.rs` | the glass effect, window frame and single window |
 | `installer/` | the installer |
 
@@ -55,6 +58,8 @@ Useful extras:
 - **Changes in one place:** drawing code never changes anything itself. It queues an `Act`, and all acts run at the end of the frame in `src/app/mod.rs`.
 - **Slow work in the background:** listing folders, reading thumbnails, searching and file actions run on other threads and send a `Msg` back.
 - **Search:** each drive has one compact list of names in memory. It is saved with a checksum, loaded at start, compared with the drive in the background, and kept current with `ReadDirectoryChangesW`. No administrator rights and no service are needed.
+- **Opening folders:** the switch writes `open` and `explore` for `Directory` and `Drive`, and for the File Explorer button, under `HKEY_CURRENT_USER\Software\Classes`. What was there before is kept in `HKEY_CURRENT_USER\Software\RustExplorer` and put back when it is switched off. `"Rust Explorer.exe" --folders off` does the same from a terminal. Test builds use `HKEY_CURRENT_USER\Software\RustExplorerTest` instead.
+- **"Show in folder":** Windows opens the folder, then looks for a window in `IShellWindows` that can select the files. `src/shell/reveal.rs` signs up there for a few seconds after a folder came from outside.
 - **File actions:** `IFileOperation`, the same Windows part that File Explorer uses, so conflicts, progress and permissions look familiar.
 
 ## Make a release

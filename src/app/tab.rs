@@ -45,6 +45,14 @@ impl Place {
         }
     }
 
+    /// Windows doesn't tell capital letters apart in folder names.
+    pub fn same(&self, o: &Place) -> bool {
+        match (self, o) {
+            (Place::Folder(a), Place::Folder(b)) => a.to_lowercase() == b.to_lowercase(),
+            _ => self == o,
+        }
+    }
+
     pub fn folder(&self) -> Option<&str> {
         match self {
             Place::Folder(p) => Some(p),
@@ -294,6 +302,10 @@ impl Tab {
 
     pub fn searching(&self) -> bool {
         !self.search.trim().is_empty()
+    }
+
+    pub fn shows(&self, p: &Place) -> bool {
+        self.place.same(p) && !self.searching()
     }
 
     /// What is on screen: the folder, or the search results.

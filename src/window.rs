@@ -32,7 +32,7 @@ pub fn set_frame(h: Hwnd, blur: Blur, dark: bool) {
     }
 }
 
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, Ordering::Relaxed};
 
 /// Where the maximize button is, in window pixels: left, top, right, bottom.
 static MAX_BUTTON: [AtomicI32; 4] = [const { AtomicI32::new(0) }; 4];
@@ -122,7 +122,17 @@ pub fn mouse_in(h: Hwnd) -> (i32, i32) {
     (p.x, p.y)
 }
 
-const CLASS: PCWSTR = w!("RustExplorerDoor");
+/// The name under which an open window is found.
+fn door_name() -> Vec<u16> {
+    if cfg!(feature = "drive") {
+        // Tests never knock at the copy someone is using, nor at each other.
+        return wide(&format!("RustExplorerDoor {}", crate::settings::data_dir().display()));
+    }
+    wide("RustExplorerDoor")
+}
+
+/// The app's window, told to whoever knocks.
+static MAIN: AtomicIsize = AtomicIsize::new(0);
 type Knock = Box<dyn Fn(String) + Send>;
 thread_local! {
     static KNOCK: std::cell::RefCell<Option<Knock>> = const { std::cell::RefCell::new(None) };
@@ -140,7 +150,7 @@ unsafe extern "system" fn door(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                         f(s)
                     }
                 });
-                return LRESULT(1);
+                return LRESULT(MAIN.load(Relaxed));
             }
         }
         DefWindowProcW(h, m, wp, lp)
@@ -149,25 +159,35 @@ unsafe extern "system" fn door(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
 
 /// If the app is already open, passes the folder on to it. Returns whether that worked.
 pub fn hand_over(path: &str) -> bool {
+    let name = door_name();
     unsafe {
-        let Ok(h) = FindWindowExW(Some(HWND_MESSAGE), None, CLASS, None) else { return false };
+        let Ok(h) = FindWindowExW(Some(HWND_MESSAGE), None, PCWSTR(name.as_ptr()), None) else { return false };
         let mut pid = 0;
         GetWindowThreadProcessId(h, Some(&mut pid));
         let _ = AllowSetForegroundWindow(pid);
         let c = COPYDATASTRUCT { dwData: 0x5258, cbData: path.len() as u32, lpData: path.as_ptr() as *mut _ };
         let mut r = 0usize;
-        SendMessageTimeoutW(h, WM_COPYDATA, WPARAM(0), LPARAM(&c as *const _ as isize), SMTO_ABORTIFHUNG, 3000, Some(&mut r)).0 != 0 && r == 1
+        let sent = SendMessageTimeoutW(h, WM_COPYDATA, WPARAM(0), LPARAM(&c as *const _ as isize), SMTO_ABORTIFHUNG, 3000, Some(&mut r)).0 != 0;
+        if !sent || r == 0 {
+            return false;
+        }
+        // Windows lets this fresh program change what is in front more readily than one that was in the background.
+        bring_forward(Hwnd(r as isize));
+        true
     }
 }
 
 /// Listens for later launches.
-pub fn listen(f: impl Fn(String) + Send + 'static) {
+pub fn listen(main: Hwnd, f: impl Fn(String) + Send + 'static) {
+    MAIN.store(main.0, Relaxed);
     std::thread::spawn(move || unsafe {
         KNOCK.with(|k| *k.borrow_mut() = Some(Box::new(f)));
         let Ok(hi) = GetModuleHandleW(None) else { return };
-        let wc = WNDCLASSW { lpfnWndProc: Some(door), hInstance: hi.into(), lpszClassName: CLASS, ..Default::default() };
+        let name = door_name();
+        let name = PCWSTR(name.as_ptr());
+        let wc = WNDCLASSW { lpfnWndProc: Some(door), hInstance: hi.into(), lpszClassName: name, ..Default::default() };
         RegisterClassW(&wc);
-        if CreateWindowExW(Default::default(), CLASS, None, Default::default(), 0, 0, 0, 0, Some(HWND_MESSAGE), None, Some(hi.into()), None).is_err() {
+        if CreateWindowExW(Default::default(), name, None, Default::default(), 0, 0, 0, 0, Some(HWND_MESSAGE), None, Some(hi.into()), None).is_err() {
             return;
         }
         let mut m = MSG::default();

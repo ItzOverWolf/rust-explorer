@@ -14,10 +14,12 @@ A clean, fast file manager for Windows 11, written in Rust.
 ## What it does
 
 - **Feels familiar.** Tabs, the toolbar and the right-click menu are where you expect them.
+- **Remembers each folder.** Every folder keeps its own icon size and layout.
 - **Finds files as you type.** It keeps its own list of file names, so searching about 1.6 million items took 3 to 50 ms on the PC it was made on.
 - **Has a tidy sidebar.** Your folders, your pins and your drives, each shown once.
 - **Looks the way you like.** Eight themes, transparency, a background picture, and a color for any folder.
 - **Shows code files clearly.** Rust, Python, TypeScript and many more have their own icons.
+- **Can open your folders.** One switch makes Win+E, the desktop and other programs open folders here instead of in File Explorer. [How to turn it on](docs/GUIDE.md#instead-of-file-explorer)
 - **Is careful with your files.** Delete always goes to the Recycle Bin, and Ctrl+Z undoes a move, copy, rename or delete.
 
 | | |
@@ -39,7 +41,7 @@ It installs only for you and doesn't need administrator rights.
 
 **To update,** run a newer installer. Your settings stay.
 
-**To remove it,** go to **Settings > Apps > Installed apps > Rust Explorer > Uninstall**. File Explorer is never changed. Your settings stay in `%LOCALAPPDATA%\RustExplorer`; delete that folder to remove them too.
+**To remove it,** go to **Settings > Apps > Installed apps > Rust Explorer > Uninstall**. File Explorer itself is never changed, and folders open in it again. Your settings stay in `%LOCALAPPDATA%\RustExplorer`; delete that folder to remove them too.
 
 ## Learn more
 
@@ -48,7 +50,7 @@ It installs only for you and doesn't need administrator rights.
 
 ## Known limits
 
-- It can't replace File Explorer for Win+E or for folders opened by other programs.
+- Control Panel, This PC, phones, zip files and the "Open" and "Save" windows of other programs stay with File Explorer.
 - The Network page opens in File Explorer.
 - Windows doesn't let apps adjust its frosted blur. The blur slider only affects your background picture.
 - Dragging to and from other programs, USB sticks, network folders and several screens have had little or no testing.

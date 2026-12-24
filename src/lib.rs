@@ -6,6 +6,7 @@ pub mod index;
 pub mod kinds;
 pub mod settings;
 pub mod shell;
+pub mod takeover;
 pub mod theme;
 pub mod win;
 pub mod window;

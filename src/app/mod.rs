@@ -19,7 +19,7 @@ use crate::settings::{Rgb, Settings, SortBy, View, data_dir};
 use crate::shell::{self, Hwnd, Places, bin, clip, menu::Picked, ops, ops::Op, ops::Outcome};
 use crate::theme::{self, Palette};
 use crate::win::{self, DriveInfo, DriveKind};
-use crate::{fmt, kinds, window};
+use crate::{fmt, kinds, takeover, window};
 use egui::{Context, Pos2, Rect, Vec2, pos2, vec2};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::collections::HashSet;
@@ -37,6 +37,8 @@ pub enum Msg {
     Menu(Picked),
     Say(String, bool),
     OpenOutside(String),
+    /// Another program wants to show these files in their folder.
+    ShowFiles(Vec<String>),
     Picture(PictureKey, Option<egui::TextureHandle>),
     PickedPicture(String),
     Parcel(shell::share::Parcel),
@@ -65,6 +67,8 @@ pub struct Preview {
 pub enum Act {
     Go(Place),
     GoTab(Place, bool),
+    /// Goes to the tab that has this open, or opens one.
+    Show(Place),
     Reveal(String),
     Back,
     Forward,
@@ -94,7 +98,10 @@ pub enum Act {
     Sort(SortBy),
     SortDown(bool),
     BestMatch,
+    /// For the folder on screen only.
     SetView(View),
+    /// Every folder without a look of its own gets the one on screen.
+    DefaultView,
     Only(Kind),
     OnlyClear,
     Hidden,
@@ -117,6 +124,7 @@ pub enum Act {
     Drop { paths: Vec<String>, to: Target, copy: Option<bool> },
     PickPicture,
     Network,
+    TakeOver(bool),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -196,10 +204,13 @@ pub struct App {
     pub want_search: bool,
     pub nickname: Option<(String, String, bool)>,
     pub customizing: bool,
+    pub opens_folders: bool,
     clip_stamp: u32,
     pub clip_cut: HashSet<String>,
     pub can_paste: bool,
-    select_after: Option<(String, bool)>,
+    select_after: Option<(Vec<String>, bool)>,
+    /// Ctrl + wheel so far: parts of a notch, and when.
+    zoomed: (f32, Instant),
     picture: Option<(PictureKey, Option<egui::TextureHandle>)>,
     picture_busy: bool,
     pub preview: Option<(String, Preview)>,
@@ -240,7 +251,7 @@ impl App {
         let (t, c, e) = (tx.clone(), ctx.clone(), engine.clone());
         std::thread::spawn(move || watch_drives(t, c, e));
         let (t, c) = (tx.clone(), ctx.clone());
-        window::listen(move |p| {
+        window::listen(hwnd, move |p| {
             let _ = t.send(Msg::OpenOutside(p));
             c.request_repaint();
         });
@@ -273,10 +284,12 @@ impl App {
             want_search: false,
             nickname: None,
             customizing: false,
+            opens_folders: takeover::is_on(),
             clip_stamp: 0,
             clip_cut: HashSet::new(),
             can_paste: false,
             select_after: None,
+            zoomed: (0.0, Instant::now()),
             picture: None,
             picture_busy: false,
             preview: None,
@@ -290,17 +303,28 @@ impl App {
             s,
         };
         let mut open: Vec<Place> = vec![];
-        if app.s.reopen_tabs {
+        if app.s.keep_tabs {
             open.extend(app.s.tabs.iter().filter_map(|t| Place::parse(t)).take(30));
         }
-        let kept = open.len();
+        let mut front = None;
         for a in &start {
-            app.outside(a, &mut open);
+            let mut v = vec![];
+            app.outside(a, &mut v);
+            if let Some(p) = v.pop() {
+                let i = open.iter().position(|o| o.same(&p)).unwrap_or(open.len());
+                if i == open.len() {
+                    open.push(p);
+                }
+                front = Some(i);
+            } else {
+                app.say(format!("“{a}” couldn't be opened. It may be gone, or its drive isn't connected."), true);
+            }
         }
-        if open.is_empty() {
-            open.push(Place::Home);
-        }
-        let front = if open.len() > kept { open.len() - 1 } else { 0 };
+        // Started on its own it shows Home, never the folder from last time.
+        let front = front.or_else(|| open.iter().position(|o| *o == Place::Home)).unwrap_or_else(|| {
+            open.insert(0, Place::Home);
+            0
+        });
         for p in open {
             app.add_tab(p);
         }
@@ -313,10 +337,17 @@ impl App {
     /// A folder opens; a file opens its folder with the file selected.
     fn outside(&mut self, text: &str, out: &mut Vec<Place>) {
         if let Some(p) = Place::parse(text) {
+            if let Place::Folder(f) = &p {
+                let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
+                shell::reveal::answer(f.clone(), self.hwnd, move |v| {
+                    let _ = tx.send(Msg::ShowFiles(v));
+                    ctx.request_repaint();
+                });
+            }
             out.push(p);
         } else if std::path::Path::new(text).is_file() {
             out.push(Place::Folder(tidy(&dir_of(text))));
-            self.select_after = Some((text.to_string(), false));
+            self.select_after = Some((vec![text.to_string()], false));
         }
     }
 
@@ -681,9 +712,15 @@ impl App {
                 Msg::OpenOutside(p) => {
                     let mut v = vec![];
                     self.outside(&p, &mut v);
-                    for p in v {
-                        self.acts.push(Act::GoTab(p, true));
+                    match v.pop() {
+                        Some(p) => self.acts.push(Act::Show(p)),
+                        None => self.say(format!("“{p}” couldn't be opened. It may be gone, or its drive isn't connected."), true),
                     }
+                    window::bring_forward(self.hwnd);
+                }
+                Msg::ShowFiles(v) => {
+                    self.acts.push(Act::Show(Place::Folder(tidy(&dir_of(&v[0])))));
+                    self.select_after = Some((v, false));
                     window::bring_forward(self.hwnd);
                 }
                 Msg::Picture(k, t) => {
@@ -724,12 +761,14 @@ impl App {
     }
 
     fn apply_select_after(&mut self, i: usize) {
-        let Some((path, rename)) = self.select_after.clone() else { return };
-        let low = path.to_lowercase();
-        let Some(e) = self.tabs[i].list.iter().find(|e| e.path.to_lowercase() == low).cloned() else { return };
+        let Some((paths, rename)) = &self.select_after else { return };
+        let (low, rename): (Vec<String>, bool) = (paths.iter().map(|p| p.to_lowercase()).collect(), *rename);
+        let here: Vec<Entry> = self.tabs[i].list.iter().filter(|e| low.contains(&e.path.to_lowercase())).cloned().collect();
+        let Some(e) = here.first().cloned() else { return };
         self.select_after = None;
         let t = &mut self.tabs[i];
         t.select_only(&e.path);
+        t.sel.extend(here.into_iter().map(|e| e.path));
         t.reveal = Some(e.path.clone());
         if rename {
             self.rename = Some(Rename { text: e.name, path: e.path, fresh: true });
@@ -780,18 +819,23 @@ impl App {
                     }
                 }
                 match &op {
-                    Op::NewFolder { dir, name } | Op::NewFile { dir, name } => self.select_after = Some((join(dir, name), true)),
+                    Op::NewFolder { dir, name } | Op::NewFile { dir, name } => self.select_after = Some((vec![join(dir, name)], true)),
                     Op::Rename { path, name } => {
                         let to = join(&dir_of(path), name);
-                        // Colours and pins follow a renamed folder.
-                        if let Some(c) = self.s.folder_colors.remove(&path.to_lowercase()) {
-                            self.s.folder_colors.insert(to.to_lowercase(), c);
-                        }
-                        self.s.pins.iter_mut().filter(|p| p.eq_ignore_ascii_case(path)).for_each(|p| *p = to.clone());
-                        self.select_after = Some((to, false));
+                        self.s.follow(path, &to);
+                        self.select_after = Some((vec![to], false));
                     }
-                    Op::Relocate(v) if v.len() == 1 => self.select_after = Some((v[0].1.clone(), false)),
-                    Op::Move { .. } => {
+                    Op::Relocate(v) => {
+                        v.iter().for_each(|(from, to)| self.s.follow(from, to));
+                        if let [(_, to)] = v.as_slice() {
+                            self.select_after = Some((vec![to.clone()], false));
+                        }
+                    }
+                    Op::Move { from, to } => {
+                        // Some may have been skipped.
+                        for p in from.iter().filter(|p| !std::path::Path::new(p).exists()) {
+                            self.s.follow(p, &join(to, name_of(p)));
+                        }
                         if !self.clip_cut.is_empty() {
                             clip::clear(self.hwnd);
                         }
@@ -915,9 +959,16 @@ impl App {
                     self.load(at, true);
                 }
             }
+            Act::Show(p) => match self.tabs.iter().position(|t| t.shows(&p)) {
+                Some(i) => {
+                    self.act(Act::SwitchTab(i));
+                    self.load(i, false);
+                }
+                None => self.act(Act::GoTab(p, true)),
+            },
             Act::Reveal(path) => {
                 self.go(Place::Folder(tidy(&dir_of(&path))));
-                self.select_after = Some((path, false));
+                self.select_after = Some((vec![path], false));
             }
             Act::Back => {
                 let t = &mut self.tabs[self.cur];
@@ -943,7 +994,7 @@ impl App {
                 if let Some(p) = self.tab().place.parent() {
                     let from = self.tab().place.folder().map(String::from);
                     self.go(p);
-                    self.select_after = from.map(|f| (f, false));
+                    self.select_after = from.map(|f| (vec![f], false));
                 }
             }
             Act::Refresh => {
@@ -1139,9 +1190,14 @@ impl App {
                 self.arrange_all();
             }
             Act::SetView(v) => {
-                self.s.view = v;
+                let Some(f) = self.look_of() else { return };
+                self.s.folder_views.insert(f, v);
                 let t = self.tab_mut();
                 t.reveal = t.focus.clone();
+            }
+            Act::DefaultView => {
+                self.s.view = self.view();
+                self.say("Folders you haven't changed yourself now look like this one.", false);
             }
             Act::Only(k) => {
                 let t = self.tab_mut();
@@ -1240,6 +1296,15 @@ impl App {
                     }
                 });
             }
+            Act::TakeOver(on) => {
+                let r = if on { takeover::on() } else { Ok(takeover::off()) };
+                self.opens_folders = takeover::is_on();
+                match r {
+                    Ok(()) if on => self.say("Folders now open in Rust Explorer.", false),
+                    Ok(()) => self.say("Folders open in File Explorer again.", false),
+                    Err(e) => self.say(format!("Windows didn't allow the change: {}", e.message()), true),
+                }
+            }
             Act::Network => {
                 self.open_file("explorer.exe", "network");
             }
@@ -1279,7 +1344,7 @@ impl App {
     }
 
     fn save_soon(&mut self) {
-        self.s.tabs = self.tabs.iter().map(|t| t.place.save()).collect();
+        self.s.tabs = if self.s.keep_tabs { self.tabs.iter().map(|t| t.place.save()).collect() } else { vec![] };
         let (size, max) = self.ctx.input(|i| (i.viewport().inner_rect.map(|r| r.size()), i.viewport().maximized.unwrap_or(false)));
         self.s.maximized = max;
         if let Some(z) = size.filter(|z| !max && z.x > 300.0 && z.y > 200.0) {
@@ -1369,9 +1434,10 @@ impl App {
             "selected": sel, "focus": t.focus, "search": t.search, "found": t.found.as_ref().map(|f| f.total), "took_ms": t.found.as_ref().map(|f| f.took.as_secs_f64() * 1e3),
             "toast": self.toast.as_ref().map(|t| t.text.clone()), "menu": self.menu.as_ref().map(|m| format!("{:?} {:?} {:?}", m.kind, m.at, m.size)),
             "rename": self.rename.as_ref().map(|r| r.text.clone()), "address": self.address.as_ref().map(|a| a.0.clone()), "undo": self.undo.len(),
-            "view": format!("{:?}", self.s.view), "pins": self.s.pins, "drag": self.drag.is_some(), "index": self.engine.status().0,
+            "view": String::from(self.view()), "pins": self.s.pins, "drag": self.drag.is_some(), "index": self.engine.status().0,
             "shared": shell::share::ASKED.load(std::sync::atomic::Ordering::Relaxed),
             "failed": if let Load::Failed(e) = &t.load { Some(e.clone()) } else { None }, "scroll": t.scroll, "bin": self.bin_count,
+            "opens_folders": self.opens_folders,
         });
         let _ = std::fs::write(p, serde_json::to_string_pretty(&j).unwrap());
     }
@@ -1413,6 +1479,7 @@ impl eframe::App for App {
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.save_now();
+        shell::reveal::finish();
     }
 
     /// Ctrl+C, X and V mean "text" inside a text box and "files" everywhere else.

@@ -1,6 +1,6 @@
 [package]
 name = "rust-explorer"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 description = "A clean, fast file manager for Windows 11 with its own instant search"
 repository = "https://github.com/ItzOverWolf/rust-explorer"
@@ -17,7 +17,7 @@ path = "src/main.rs"
 
 [features]
 # Lets tests play clicks and keys inside the app. Never on in the real program.
-drive = ["dep:windows-core"]
+drive = []
 
 [dependencies]
 eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts", "system_fonts", "clipboard", "accesskit"] }
@@ -30,7 +30,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
 windows-collections = "0.3"
-windows-core = { version = "0.62", optional = true }
+windows-core = "0.62"
 
 [dependencies.windows]
 version = "0.62"

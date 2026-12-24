@@ -171,9 +171,12 @@ impl App {
                 }
             }
             MenuKind::View => {
-                for v in View::ALL {
-                    add(m.item(ui, if self.s.view == v { g::DOT } else { "" }, v.label(), "", true), Act::SetView(v));
+                let now = self.view();
+                for (v, _, text) in View::NAMED {
+                    add(m.item(ui, if now.nearest() == v { g::DOT } else { "" }, text, "", true), Act::SetView(v));
                 }
+                m.gap(ui);
+                add(m.item(ui, "", "Make this the default", "", now != self.s.view), Act::DefaultView);
                 m.gap(ui);
                 let tick = |on: bool| if on { g::CHECK } else { "" };
                 let hit = m.item(ui, tick(self.s.compact), "Compact rows", "", true);

@@ -19,26 +19,68 @@ pub enum Fit {
     Tile,
 }
 
+/// How the items in a folder look. Saved by name, or as a number for an icon size without one.
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
+#[serde(from = "String", into = "String")]
 pub enum View {
-    ExtraLarge,
-    Large,
-    Medium,
+    /// The size of the icons.
+    Icons(u16),
     List,
     Details,
     Tiles,
 }
 
 impl View {
-    pub const ALL: [View; 6] = [View::ExtraLarge, View::Large, View::Medium, View::List, View::Details, View::Tiles];
-    pub fn label(self) -> &'static str {
+    pub const LARGE: View = View::Icons(92);
+    /// What the menu offers: how it is saved, what the menu calls it.
+    pub const NAMED: [(View, &'static str, &'static str); 6] = [
+        (View::Icons(192), "ExtraLarge", "Extra large icons"),
+        (View::LARGE, "Large", "Large icons"),
+        (View::Icons(52), "Medium", "Medium icons"),
+        (View::List, "List", "List"),
+        (View::Details, "Details", "Details"),
+        (View::Tiles, "Tiles", "Tiles"),
+    ];
+    /// What Ctrl + wheel goes through.
+    pub const STEPS: [View; 11] = [
+        View::Icons(192), View::Icons(160), View::Icons(132), View::Icons(110), View::Icons(92), View::Icons(76), View::Icons(64), View::Icons(52),
+        View::List, View::Details, View::Tiles,
+    ];
+
+    /// One step bigger or smaller. Stays where it is at either end.
+    pub fn step(self, bigger: bool) -> View {
+        let at = Self::STEPS.iter().position(|s| match (s, self) {
+            (View::Icons(a), View::Icons(b)) => *a <= b,
+            _ => *s == self,
+        });
+        let at = at.unwrap_or(0);
+        Self::STEPS[if bigger { at.saturating_sub(1) } else { (at + 1).min(Self::STEPS.len() - 1) }]
+    }
+
+    /// The closest one the menu has a name for.
+    pub fn nearest(self) -> View {
         match self {
-            View::ExtraLarge => "Extra large icons",
-            View::Large => "Large icons",
-            View::Medium => "Medium icons",
-            View::List => "List",
-            View::Details => "Details",
-            View::Tiles => "Tiles",
+            View::Icons(n) if n >= 142 => View::Icons(192),
+            View::Icons(n) if n >= 72 => View::LARGE,
+            View::Icons(_) => View::Icons(52),
+            v => v,
+        }
+    }
+}
+
+impl From<String> for View {
+    fn from(s: String) -> View {
+        let named = View::NAMED.iter().find(|n| n.1 == s).map(|n| n.0);
+        named.or_else(|| s.parse().ok().map(|n: u16| View::Icons(n.clamp(52, 192)))).unwrap_or(View::LARGE)
+    }
+}
+
+impl From<View> for String {
+    fn from(v: View) -> String {
+        match (View::NAMED.iter().find(|n| n.0 == v), v) {
+            (Some(n), _) => n.1.into(),
+            (None, View::Icons(n)) => n.to_string(),
+            (None, _) => unreachable!("every other view has a name"),
         }
     }
 }
@@ -76,7 +118,10 @@ pub struct Settings {
     pub nicknames: BTreeMap<String, String>,
     pub closed_groups: Vec<String>,
 
+    /// For folders without a look of their own.
     pub view: View,
+    /// Folders that were given their own look, by full path in small letters.
+    pub folder_views: BTreeMap<String, View>,
     pub sort: SortBy,
     pub sort_down: bool,
     pub show_hidden: bool,
@@ -86,7 +131,8 @@ pub struct Settings {
     pub columns: [f32; 4],
     pub search_everywhere: bool,
 
-    pub reopen_tabs: bool,
+    /// Off unless asked for: the app starts in Home. (Version 0.1.0 had `reopen_tabs`, which was on for everyone.)
+    pub keep_tabs: bool,
     pub tabs: Vec<String>,
     pub window: [f32; 2],
     pub maximized: bool,
@@ -111,7 +157,8 @@ impl Default for Settings {
             pins: vec![],
             nicknames: BTreeMap::new(),
             closed_groups: vec!["More".into()],
-            view: View::Large,
+            view: View::LARGE,
+            folder_views: BTreeMap::new(),
             sort: SortBy::Name,
             sort_down: false,
             show_hidden: false,
@@ -120,7 +167,7 @@ impl Default for Settings {
             sidebar: 216.0,
             columns: [150.0, 140.0, 90.0, 260.0],
             search_everywhere: false,
-            reopen_tabs: true,
+            keep_tabs: false,
             tabs: vec![],
             window: [1180.0, 760.0],
             maximized: false,
@@ -165,6 +212,23 @@ impl Settings {
         self
     }
 
+    /// Colours, looks and pins stay with a folder that was renamed or moved, and with the folders inside it.
+    pub fn follow(&mut self, from: &str, to: &str) {
+        fn shift<T>(m: &mut BTreeMap<String, T>, from: &str, to: &str) {
+            let inside = format!("{from}\\");
+            let old: Vec<String> = m.keys().filter(|k| *k == from || k.starts_with(&inside)).cloned().collect();
+            for k in old {
+                if let Some(v) = m.remove(&k) {
+                    m.insert(format!("{to}{}", &k[from.len()..]), v);
+                }
+            }
+        }
+        let (a, b) = (from.to_lowercase(), to.to_lowercase());
+        shift(&mut self.folder_colors, &a, &b);
+        shift(&mut self.folder_views, &a, &b);
+        self.pins.iter_mut().filter(|p| p.to_lowercase() == a).for_each(|p| *p = to.to_string());
+    }
+
     pub fn save(&self) {
         let d = data_dir();
         let _ = std::fs::create_dir_all(&d);
@@ -186,8 +250,36 @@ mod tests {
         let s = s.sane();
         assert_eq!(s.theme, "Rust");
         assert_eq!(s.opacity, 0.2, "the window must never become invisible");
-        assert_eq!(s.view, View::Large);
+        assert_eq!(s.view, View::LARGE);
         let again: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
         assert_eq!(s, again);
+    }
+
+    #[test]
+    fn looks_are_saved_and_step_evenly() {
+        let s: Settings = serde_json::from_str(r#"{"view":"Medium","folder_views":{"c:\\a":"110","c:\\b":"Tiles","c:\\c":"9999","c:\\d":"?"}}"#).unwrap();
+        assert_eq!(s.view, View::Icons(52));
+        assert_eq!(s.folder_views.values().copied().collect::<Vec<_>>(), [View::Icons(110), View::Tiles, View::Icons(192), View::LARGE]);
+        let again: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(s, again);
+        let mut v = View::STEPS[0];
+        for next in &View::STEPS[1..] {
+            assert_eq!(v.step(false), *next);
+            assert_eq!(next.step(true), v);
+            v = *next;
+        }
+        assert_eq!((v.step(false), View::STEPS[0].step(true)), (v, View::STEPS[0]));
+        assert!(View::NAMED.iter().all(|n| n.0.nearest() == n.0 && View::STEPS.contains(&n.0)));
+    }
+
+    #[test]
+    fn looks_follow_a_renamed_folder() {
+        let mut s = Settings { pins: vec!["C:\\Old".into()], ..Default::default() };
+        for k in ["c:\\old", "c:\\old\\in", "c:\\older"] {
+            s.folder_views.insert(k.into(), View::List);
+        }
+        s.follow("C:\\Old", "C:\\New");
+        assert_eq!(s.folder_views.keys().collect::<Vec<_>>(), ["c:\\new", "c:\\new\\in", "c:\\older"]);
+        assert_eq!(s.pins, ["C:\\New"]);
     }
 }

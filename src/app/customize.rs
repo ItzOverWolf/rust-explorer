@@ -26,6 +26,7 @@ impl App {
             self.picture_part(ui);
             self.folder_part(ui);
             self.size_part(ui);
+            self.windows_part(ui);
             ui.add_space(18.0);
             if ui.button("Reset looks to default").clicked() {
                 let d = Settings::default();
@@ -181,6 +182,17 @@ impl App {
         ui.label(RichText::new("Right-click any folder to give it its own color.").font(pal.font(11.0)).color(pal.faint));
     }
 
+    fn windows_part(&mut self, ui: &mut Ui) {
+        let pal = self.pal;
+        self.part(ui, "Windows");
+        let mut on = self.opens_folders;
+        if ui.checkbox(&mut on, "Open folders in Rust Explorer").changed() {
+            self.acts.push(Act::TakeOver(on));
+        }
+        let note = "Folders, drives and Win+E open here instead of in File Explorer. Untick it to switch back.";
+        ui.label(RichText::new(note).font(pal.font(11.0)).color(pal.faint));
+    }
+
     fn size_part(&mut self, ui: &mut Ui) {
         let pal = self.pal;
         self.part(ui, "Size and files");
@@ -195,6 +207,6 @@ impl App {
         if ui.checkbox(&mut h, "Show hidden items").changed() {
             self.acts.push(Act::Hidden);
         }
-        ui.checkbox(&mut self.s.reopen_tabs, "Reopen my tabs next time");
+        ui.checkbox(&mut self.s.keep_tabs, "Reopen my tabs next time");
     }
 }

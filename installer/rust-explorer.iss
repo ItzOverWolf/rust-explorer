@@ -87,7 +87,13 @@ begin
 end;
 
 procedure CurUninstallStepChanged(Step: TUninstallStep);
+var
+  Code: Integer;
 begin
   if Step = usUninstall then
+  begin
     CloseApp();
+    { Folders must open in File Explorer again before the program is gone. }
+    Exec(ExpandConstant('{app}\{#Name}.exe'), '--folders off', '', SW_HIDE, ewWaitUntilTerminated, Code);
+  end;
 end;

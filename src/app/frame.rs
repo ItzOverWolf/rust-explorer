@@ -506,16 +506,20 @@ impl App {
         }
         line(ui, pos2(r.left() + 14.0, mid), Align2::LEFT_CENTER, &left, pal.font(11.5), pal.dim, r.width() * 0.6);
         let mut x = r.right() - 8.0;
-        for (v, s, tip) in [(View::Large, g::VIEW, "Large icons"), (View::Details, "\u{E8FD}", "Details list")] {
+        let (now, can) = (self.view().nearest(), self.look_of().is_some());
+        for (v, s, tip) in [(View::LARGE, g::VIEW, "Large icons"), (View::Details, "\u{E8FD}", "Details list")] {
             let b = rect(x - 26.0, r.top() + 2.0, 26.0, 22.0);
             x -= 29.0;
-            if self.s.view == v {
+            if !can {
+                continue;
+            }
+            if now == v {
                 ui.painter().rect_filled(b, 4, pal.field);
             }
             let resp = ui.interact(b, Id::unique(("quick", tip)), Sense::click());
             resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, tip));
             wash(ui, &pal, b, &resp, 4);
-            glyph(ui, &pal, b.center(), s, 12.0, if self.s.view == v { pal.accent } else { pal.dim });
+            glyph(ui, &pal, b.center(), s, 12.0, if now == v { pal.accent } else { pal.dim });
             if resp.on_hover_text(tip).clicked() {
                 self.acts.push(Act::SetView(v));
             }

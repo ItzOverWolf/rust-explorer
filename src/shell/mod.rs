@@ -6,6 +6,7 @@ pub mod drag;
 pub mod image;
 pub mod menu;
 pub mod ops;
+pub mod reveal;
 pub mod share;
 
 use crate::win::{from_wide, wide};

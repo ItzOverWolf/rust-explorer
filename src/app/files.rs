@@ -19,9 +19,11 @@ impl Grid {
     pub fn new(view: View, width: f32, n: usize, scale: f32, compact: bool) -> Grid {
         let text = 17.0 * scale;
         let (icon, w, h) = match view {
-            View::ExtraLarge => (192.0, 214.0, 206.0 + text * 2.0),
-            View::Large => (92.0, 128.0, 104.0 + text * 2.0 + 6.0),
-            View::Medium => (52.0, 104.0, 64.0 + text * 2.0 + 6.0),
+            View::Icons(n) => {
+                let n = n as f32;
+                // Small icons need more room beside them, so that names still fit.
+                (n, (n + 14.0 + 2000.0 / n).round(), n + 18.0 + text * 2.0)
+            }
             View::List => (18.0, 250.0 * scale, if compact { 25.0 } else { 30.0 } * scale.max(1.0)),
             View::Details => (18.0, f32::INFINITY, if compact { 25.0 } else { 31.0 } * scale.max(1.0)),
             View::Tiles => (44.0, 270.0 * scale, 62.0 * scale.max(1.0)),
@@ -95,10 +97,38 @@ pub fn type_name(e: &Entry) -> String {
     format!("{ext} {what}")
 }
 
+/// How much egui zooms for one notch of the wheel.
+const NOTCH: f32 = 0.2;
+
 impl App {
-    fn view(&self) -> View {
-        // Results need their folder and date to make sense, so they always use the list.
-        if self.tab().searching() || self.tab().place == Place::Bin { View::Details } else { self.s.view }
+    /// The folder on screen, if its look can be changed. Home is a page of its own,
+    /// and results need their folder and date to make sense, so those always use the list.
+    pub fn look_of(&self) -> Option<String> {
+        let t = self.tab();
+        (!t.searching() && !matches!(t.place, Place::Home | Place::Bin)).then(|| t.place.save().to_lowercase())
+    }
+
+    pub fn view(&self) -> View {
+        self.look_of().map_or(View::Details, |f| self.s.folder_views.get(&f).copied().unwrap_or(self.s.view))
+    }
+
+    /// Ctrl + wheel: one small step for each notch. A notch arrives spread over several frames, so they are added up.
+    fn zoom(&mut self) {
+        let z = self.ctx.input(|i| i.zoom_delta()).ln() / NOTCH;
+        if z == 0.0 || !z.is_finite() {
+            return;
+        }
+        let (so_far, last) = self.zoomed;
+        let mut sum = z + if last.elapsed() < Duration::from_millis(300) { so_far } else { 0.0 };
+        let mut v = self.view();
+        while sum.abs() > 0.6 {
+            v = v.step(sum > 0.0);
+            sum -= sum.signum();
+        }
+        self.zoomed = (sum, Instant::now());
+        if v != self.view() {
+            self.acts.push(Act::SetView(v));
+        }
     }
 
     pub fn main(&mut self, ui: &mut Ui, r: Rect) {
@@ -265,15 +295,8 @@ impl App {
         self.tab_mut().scroll = out.state.clamped_offset().y;
         self.empty_note(ui, body, order.len());
         self.apply(ev, &list, &order);
-        // Ctrl + wheel changes the size, as in File Explorer.
         if ui.rect_contains_pointer(body) {
-            let z = self.ctx.input(|i| i.zoom_delta());
-            if z != 1.0 && self.tab().typed.1.elapsed() > Duration::from_millis(120) {
-                let now = View::ALL.iter().position(|v| *v == self.s.view).unwrap_or(1);
-                let to = if z > 1.0 { now.saturating_sub(1) } else { (now + 1).min(View::ALL.len() - 1) };
-                self.tab_mut().typed.1 = Instant::now();
-                self.acts.push(Act::SetView(View::ALL[to]));
-            }
+            self.zoom();
         }
     }
 
@@ -387,7 +410,7 @@ impl App {
 
         let mut edit_at = None;
         match view {
-            View::ExtraLarge | View::Large | View::Medium => {
+            View::Icons(_) => {
                 let i = Rect::from_center_size(pos2(r.center().x, r.top() + 6.0 + grid.icon / 2.0), Vec2::splat(grid.icon));
                 self.icons.paint(ui.painter(), i, &keys, Some(&e.path), fade);
                 let top = i.bottom() + 5.0;
@@ -640,7 +663,7 @@ mod tests {
 
     #[test]
     fn grid_covers_everything_once() {
-        for view in View::ALL {
+        for view in View::STEPS {
             for n in [0usize, 1, 7, 1000] {
                 let g = Grid::new(view, 900.0, n, 1.0, false);
                 assert_eq!(g.visible(-50.0, g.height() + 50.0), 0..n, "{view:?}");
